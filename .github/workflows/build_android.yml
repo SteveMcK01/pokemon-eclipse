@@ -1,0 +1,151 @@
+name: build_android
+
+on:
+  push:
+    branches: [ android-handheld ]
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches: [ android-handheld ]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build_android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: 1.95.0
+  NDK_VERSION: 27.2.12479018
+
+jobs:
+  android-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.95.0 with the Android target
+        run: rustup toolchain install 1.95.0 --profile minimal --target aarch64-linux-android
+      - name: NDK r27c
+        run: |
+          (
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$sdkmanager" --licenses > /dev/null || true
+            "$sdkmanager" "ndk;$NDK_VERSION"
+            bin="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android30-clang" >> "$GITHUB_ENV"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android30-clang" >> "$GITHUB_ENV"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
+          )
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - run: cargo check --locked --target aarch64-linux-android -p zakuro-android --features zakuro-gpu/vulkan
+
+  java-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android SDK platform
+        run: |
+          (
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"
+          )
+      - run: pwsh -NoProfile -File android/app/settingshosttests/run.ps1
+      - run: pwsh -NoProfile -File android/app/tests/run-save-archive-tests.ps1
+
+  build_apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and sign arm64-v8a APK
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || vars.ANDROID_KEY_ALIAS }}
+        run: |
+          (
+            export ECLIPSE_VERSION_CODE=$((9300000 + RUN_NUMBER))
+            export ECLIPSE_VERSION_NAME="$(git rev-parse --short HEAD)"
+            echo "Building ECLIPSE_VERSION_CODE=$ECLIPSE_VERSION_CODE ECLIPSE_VERSION_NAME=$ECLIPSE_VERSION_NAME"
+            if [ -n "$KEYSTORE_B64" ]; then
+              umask 077
+              printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/eclipse.p12"
+              [ -s "$RUNNER_TEMP/eclipse.p12" ] || { echo "::error::ANDROID_KEYSTORE is not valid base64"; exit 1; }
+              export ZAKURO_KEYSTORE_PASSWORD="$KS_PASS"
+              export ZAKURO_KEY_PASSWORD="${KEY_PASS:-$KS_PASS}"
+              export ZAKURO_KEY_ALIAS="$KEY_ALIAS"
+              pwsh -NoProfile -File android/scripts/build.ps1 -Keystore "$RUNNER_TEMP/eclipse.p12"
+              rc=$?
+              rm -f "$RUNNER_TEMP/eclipse.p12"
+              [ "$rc" -eq 0 ] || exit "$rc"
+            else
+              echo "::warning::no ANDROID_KEYSTORE secret: building test-signed APK"
+              unset ZAKURO_KEYSTORE_PASSWORD ZAKURO_KEY_PASSWORD ZAKURO_KEY_ALIAS
+              pwsh -NoProfile -File android/scripts/build.ps1
+            fi
+          )
+
+      - name: Verify and stage APK
+        run: |
+          (
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+            apks=(build/android/zakuro-android-test-*.apk)
+            [ ${#apks[@]} -eq 1 ] || { echo "::error::expected exactly one APK, found ${#apks[@]}"; exit 1; }
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "${apks[0]}" || exit 1
+            (cd build/android && sha256sum -c ./*.sha256) || exit 1
+            mkdir -p dist
+            cp "${apks[0]}" dist/pokemon-eclipse.apk
+            ls -lh dist/pokemon-eclipse.apk
+          )
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pokemon-eclipse-android
+          path: dist/pokemon-eclipse.apk
+          if-no-files-found: error
+
+  publish_latest:
+    needs: [android-check, java-checks, build_apk]
+    if: github.repository_owner == 'SteveMcK01' && github.event_name != 'pull_request' && github.ref == 'refs/heads/android-handheld'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: pokemon-eclipse-android
+
+      - name: Publish latest build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (
+            TAG="eclipse-android-latest"
+            NOTES="Rolling arm64-v8a build of ${GITHUB_SHA::8} (run ${{ github.run_number }}), replaced on every push to android-handheld."
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true || true
+              gh release upload "$TAG" pokemon-eclipse.apk --clobber || exit 1
+              gh release edit "$TAG" \
+                --prerelease \
+                --title "Pokémon Eclipse Android build (latest)" \
+                --notes "$NOTES"
+            else
+              gh release create "$TAG" pokemon-eclipse.apk \
+                --prerelease \
+                --target "$GITHUB_SHA" \
+                --title "Pokémon Eclipse Android build (latest)" \
+                --notes "$NOTES"
+            fi
+          )

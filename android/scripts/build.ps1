@@ -21,13 +21,15 @@ if (!$Image) {
 }
 $apk = "zakuro-android-test-$run.apk"
 $keyMount = if ($Keystore) { "type=bind,source=$([IO.Path]::GetFullPath($Keystore)),target=/keys/test.p12,readonly" } else { 'type=volume,source=zakuro-android-test-key,target=/keys' }
+$lineageEnv = if ($env:ZAKURO_LINEAGE) { "ZAKURO_LINEAGE=$($env:ZAKURO_LINEAGE)" } else { 'ZAKURO_LINEAGE=' }
 Invoke-Docker @('run','--rm','--platform','linux/amd64',
     '--mount',"type=bind,source=$repo,target=/src,readonly",
     '--mount',"type=bind,source=$out,target=/out",
     '--mount','type=volume,source=zakuro-android-work,target=/work',
     '--mount',$keyMount,
-    '-e','ZAKURO_KEYSTORE_PASSWORD','-e','ZAKURO_KEY_ALIAS',
-    '-e',$(if ($Keystore) { 'ZAKURO_LINEAGE=/src/android/signing/lineage.bin' } else { 'ZAKURO_LINEAGE=' }),
+    '-e','ZAKURO_KEYSTORE_PASSWORD','-e','ZAKURO_KEY_PASSWORD','-e','ZAKURO_KEY_ALIAS',
+    '-e','ECLIPSE_VERSION_CODE','-e','ECLIPSE_VERSION_NAME',
+    '-e',$lineageEnv,
     '-e','HOME=/work','-e','CARGO_HOME=/work/cargo','-e','CARGO_TARGET_DIR=/work/target',
     $Image,'bash','/src/android/scripts/inside.sh',$apk)
 Write-Host "APK: $(Join-Path $out $apk)"

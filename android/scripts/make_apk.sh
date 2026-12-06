@@ -12,7 +12,10 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/classes" "$work/dex" "$work/lib/arm64-v8a"
 # Only license notices are bundled; game files and driver packs remain user supplied.
 "$BUILD_TOOLS_BIN/aapt2" compile --dir "$app/src/main/res" -o "$work/resources.zip"
-"$BUILD_TOOLS_BIN/aapt2" link -o "$work/unsigned.apk" --manifest "$manifest" -I "$ANDROID_JAR" -A "$app/src/main/assets" "$work/resources.zip"
+"$BUILD_TOOLS_BIN/aapt2" link -o "$work/unsigned.apk" --manifest "$manifest" -I "$ANDROID_JAR" -A "$app/src/main/assets" \
+    ${ECLIPSE_VERSION_CODE:+--version-code "$ECLIPSE_VERSION_CODE"} \
+    ${ECLIPSE_VERSION_NAME:+--version-name "$ECLIPSE_VERSION_NAME"} \
+    "$work/resources.zip"
 mapfile -t sources < <(find "$java" -name '*.java' | LC_ALL=C sort)
 ((${#sources[@]} > 0))
 javac -nowarn -encoding UTF-8 --release 11 -classpath "$ANDROID_JAR" -d "$work/classes" "${sources[@]}"
@@ -32,19 +35,21 @@ umask 077
 # Passwords go through env: so they never show in a process list. Unset keeps the local test key.
 # ZAKURO_LINEAGE (release builds) proves the key descends from the old one, so installed apps update in place.
 export ZAKURO_KEYSTORE_PASSWORD=${ZAKURO_KEYSTORE_PASSWORD:-android}
+export ZAKURO_KEY_PASSWORD=${ZAKURO_KEY_PASSWORD:-$ZAKURO_KEYSTORE_PASSWORD}
 key_alias=${ZAKURO_KEY_ALIAS-zakuro-android-test}
 if [[ ! -f "$keystore" ]]; then
     keytool -genkeypair -storetype PKCS12 -keystore "$keystore" -storepass:env ZAKURO_KEYSTORE_PASSWORD \
-        -keypass:env ZAKURO_KEYSTORE_PASSWORD -alias zakuro-android-test -keyalg RSA -keysize 4096 \
+        -keypass:env ZAKURO_KEY_PASSWORD -alias zakuro-android-test -keyalg RSA -keysize 4096 \
         -validity 10000 -dname 'CN=Zakuro Android Test'
 fi
 "$BUILD_TOOLS_BIN/apksigner" sign --ks "$keystore" --ks-pass env:ZAKURO_KEYSTORE_PASSWORD \
+    --key-pass env:ZAKURO_KEY_PASSWORD \
     ${key_alias:+--ks-key-alias "$key_alias"} ${ZAKURO_LINEAGE:+--lineage "$ZAKURO_LINEAGE" --rotation-min-sdk-version 28 --v1-signing-enabled false --v2-signing-enabled false} \
     --out "$out" "$work/aligned.apk"
 "$BUILD_TOOLS_BIN/apksigner" verify --verbose --print-certs "$out"
 "$BUILD_TOOLS_BIN/zipalign" -c -P 16 4 "$out"
 "$BUILD_TOOLS_BIN/aapt" dump badging "$out" > "$work/badging"
-grep -q "package: name='io.github.zakuro.android'" "$work/badging"
+grep -q "package: name='io.github.stevemck01.pokemoneclipse'" "$work/badging"
 grep -q "launchable-activity: name='io.github.zakuro.android.Launcher'" "$work/badging"
 unzip -Z1 "$out" > "$work/entries"
 grep -qx 'lib/arm64-v8a/libzakuro_android.so' "$work/entries"
