@@ -386,6 +386,12 @@ final class SettingsDialog {
                 }
             }
             if (repair != null) {
+                if (activity instanceof Launcher) {
+                    Button rebuild = button("Rebuild native code on device…");
+                    rebuild.setOnClickListener(v -> { closeAll(); ((Launcher) activity).rebuildOnDevice(settings.id); });
+                    addButton(content, rebuild);
+                    content.addView(text("Recompiles title.so on this phone from the imported ROM (ABI 8, no fastmem). Saves stay in place.", true));
+                }
                 Button replace = button("Add or replace native game code…"); replace.setOnClickListener(v -> repair.run()); addButton(content, replace);
                 content.addView(text("Choose a trusted Android ABI 8 title.so (ABI 4 to 7 still run). The ROM, textures and saves stay in place.", true));
             }

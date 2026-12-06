@@ -8,6 +8,10 @@ mod audio;
 mod audio_queue;
 #[cfg(target_os = "android")]
 mod bridge;
+#[cfg(target_os = "android")]
+mod builder;
+#[cfg(target_os = "android")]
+mod crash;
 #[cfg(any(target_os = "android", test))]
 mod driver;
 #[cfg(any(target_os = "android", test))]
@@ -40,11 +44,16 @@ mod transform;
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(app: android_activity::AndroidApp) {
+    crash::install(
+        app.external_data_path().as_deref(),
+        app.internal_data_path().as_deref(),
+    );
     platform::init_log();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime::run(&app)));
     match result {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
+            crash::record_panic(&error);
             if platform::report_error(&app, &error) {
                 platform::wait_for_destroy(&app);
                 return;
@@ -56,6 +65,7 @@ pub fn android_main(app: android_activity::AndroidApp) {
                 .map(String::as_str)
                 .or_else(|| payload.downcast_ref::<&str>().copied())
                 .unwrap_or("unknown native panic");
+            crash::record_panic(detail);
             if platform::report_error(&app, &format!("The native runtime stopped: {detail}")) {
                 platform::wait_for_destroy(&app);
                 return;

@@ -63,6 +63,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache bundled ARM64 LLVM
+        uses: actions/cache@v4
+        with:
+          path: .cache/android-llvm
+          key: android-llvm-18.1.8-v1
+
+      - name: Fetch and verify ARM64 LLVM
+        run: |
+          (
+            python3 tools/fetch_android_llvm.py --self-test || exit 1
+            python3 tools/fetch_android_llvm.py --out-dir .cache/android-llvm || exit 1
+          )
+
       - name: Build and sign arm64-v8a APK
         env:
           RUN_NUMBER: ${{ github.run_number }}

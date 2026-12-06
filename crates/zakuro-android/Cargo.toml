@@ -22,10 +22,12 @@ android-activity = { version = "0.6", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 libloading = "0.8"
 jni = "0.21"
+libc = "0.2"
 log = "0.4"
 ndk = { version = "0.9", features = ["audio", "rwh_06", "api-level-28"] }
 ndk-sys = "0.6"
 raw-window-handle = "0.6"
+recomp3ds = { git = "https://github.com/fearkov/3dsrecomp", rev = "730fbac3b104a904d1a3d2faab8b3c903fad7a09" }
 zakuro-common = { path = "../zakuro-common" }
 zakuro-core = { path = "../zakuro-core" }
 zakuro-fs = { path = "../zakuro-fs" }

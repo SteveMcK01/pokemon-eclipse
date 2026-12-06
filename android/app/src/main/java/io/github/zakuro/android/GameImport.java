@@ -225,6 +225,102 @@ final class GameImport {
             return plan.titleId;
         } finally { if (!keepStage) remove(stage); }
     }
+    private static void copyLocalFile(File src, File dst) throws IOException {
+        mkdir(dst.getParentFile());
+        try (FileInputStream in = new FileInputStream(src); FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[65536]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.getFD().sync();
+        }
+    }
+    /** Install a locally built ROM + ABI-compatible title.so without disturbing existing saves or cheats. */
+    static String installBuilt(android.content.Context context, File romFile, File soFile, String sourceName) throws Exception {
+        if (!romFile.isFile()) throw new IOException("Built ROM copy is missing");
+        if (!soFile.isFile() || !arm64(soFile)) throw new IOException("Built native library is missing or not ARM64");
+        try (SeekableByteChannel channel = Files.newByteChannel(soFile.toPath())) { NativeLibrary.inspect(channel).requireCompatible(); }
+        String titleId = title(romFile);
+        validId(titleId);
+        File imports = new File(context.getFilesDir(), "imports");
+        File stage = new File(imports, UUID.randomUUID().toString());
+        long needed = romFile.length() + soFile.length();
+        long available = new StatFs(context.getFilesDir().getAbsolutePath()).getAvailableBytes();
+        if (needed > Math.max(0, available - margin(needed)))
+            throw new IOException("Not enough free space to install this built game.");
+        mkdir(imports); Files.createDirectory(stage.toPath());
+        boolean keepStage = false;
+        try {
+            File rom = new File(stage, "game/game.3ds"), executable = new File(stage, "code/title.so");
+            copyLocalFile(romFile, rom);
+            copyLocalFile(soFile, executable);
+            if (!executable.setReadOnly()) throw new IOException("Cannot secure title.so");
+            String name = GameMetadata.romTitle(rom);
+            if (name.isEmpty()) name = GameMetadata.choose(sourceName == null ? "game.3ds" : sourceName, "", titleId);
+            GameMetadata.store(stage, name);
+            File data = new File(stage, "data"); mkdir(data);
+            File user = new File(context.getFilesDir(), "savedata/" + titleId + "/user"); mkdir(user);
+            Os.symlink(user.getAbsolutePath(), new File(data, "user").getAbsolutePath());
+            File before; try { before = cheatsFile(active(context, titleId), titleId); } catch (IOException none) { before = null; }
+            if (before != null && before.isFile() && before.length() <= CHEATS_MAX)
+                try { writeCheats(stage, titleId, Files.readAllBytes(before.toPath())); } catch (IOException lost) { }
+            android.util.AtomicFile pointer = new android.util.AtomicFile(new File(imports, titleId + ".active"));
+            synchronized (POINTER_LOCK) {
+                FileOutputStream stream = null;
+                try {
+                    stream = pointer.startWrite();
+                    byte[] expected = stage.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    stream.write(expected);
+                    stream.getFD().sync();
+                    keepStage = true;
+                    pointer.finishWrite(stream);
+                    stream = null;
+                    try (InputStream saved = pointer.openRead()) {
+                        for (byte value : expected) if (saved.read() != (value & 255)) throw new IOException("Could not confirm game activation");
+                        if (saved.read() != -1) throw new IOException("Could not confirm game activation");
+                    }
+                } catch (Exception e) { if (stream != null) pointer.failWrite(stream); throw e; }
+            }
+            return titleId;
+        } finally { if (!keepStage) remove(stage); }
+    }
+    /** Atomically swap a freshly built title.so onto an already-imported game while preserving ROM, mods, and saves. */
+    static String replaceCodeFromFile(android.content.Context context, String id, File soFile) throws Exception {
+        validId(id);
+        if (!soFile.isFile() || !arm64(soFile)) throw new IOException("Built native library is missing or not ARM64");
+        try (SeekableByteChannel channel = Files.newByteChannel(soFile.toPath())) { NativeLibrary.inspect(channel).requireCompatible(); }
+        File version = active(context, id);
+        long needed = soFile.length();
+        long backupBytes = new File(version, "code/title.so").length();
+        File parent = new File(context.getFilesDir(), "component-imports");
+        File stage = new File(parent, UUID.randomUUID().toString());
+        long available = new StatFs(context.getFilesDir().getAbsolutePath()).getAvailableBytes();
+        long budget = Math.max(0, available - margin(needed));
+        if (backupBytes < 0 || backupBytes > budget || needed > budget - backupBytes)
+            throw new IOException("Not enough free space for the replacement and backup.");
+        mkdir(parent); Files.createDirectory(stage.toPath());
+        try {
+            File code = new File(stage, "code/title.so");
+            copyLocalFile(soFile, code);
+            if (!code.setReadOnly()) throw new IOException("Cannot secure native game code");
+            File target = new File(version, "code/title.so");
+            synchronized (POINTER_LOCK) {
+                if (!active(context, id).equals(version)) throw new IOException("The game changed while building. Try again.");
+                File backup = new File(target.getParentFile(), "title.so.previous-" + UUID.randomUUID());
+                boolean committed = false;
+                try {
+                    mkdir(target.getParentFile());
+                    if (target.exists()) {
+                        copyLocalFile(target, backup);
+                        if (!backup.setReadOnly()) throw new IOException("Cannot secure native-code backup");
+                    }
+                    Os.rename(code.getAbsolutePath(), target.getAbsolutePath());
+                    committed = true;
+                } finally {
+                    if (!committed) backup.delete();
+                }
+            }
+            return id;
+        } finally { remove(stage); }
+    }
     private static File componentStage(android.content.Context context, ImportPlan plan) throws IOException {
         return componentStage(context, plan, 0);
     }

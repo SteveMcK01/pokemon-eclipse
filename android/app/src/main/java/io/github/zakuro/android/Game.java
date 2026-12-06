@@ -581,6 +581,7 @@ public final class Game extends NativeActivity {
     }
     private AlertDialog errorDialog;
     @Override public void onCreate(Bundle state) {
+        CrashHandler.install(this, "game");
         super.onCreate(state);
         palette=new Palette(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

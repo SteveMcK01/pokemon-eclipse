@@ -9,10 +9,24 @@ test -f "$manifest"
 test -d "$java"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/classes" "$work/dex" "$work/lib/arm64-v8a"
-# Only license notices are bundled; game files and driver packs remain user supplied.
+mkdir -p "$work/assets" "$work/classes" "$work/dex" "$work/lib/arm64-v8a"
+cp -a "$app/src/main/assets/." "$work/assets/"
+if [[ -n "${ECLIPSE_LLVM_DIR:-}" && -f "$ECLIPSE_LLVM_DIR/libeclipse_llvm.so" ]]; then
+    cp "$ECLIPSE_LLVM_DIR/libeclipse_llvm.so" "$work/lib/arm64-v8a/libeclipse_llvm.so"
+    mkdir -p "$work/assets/llvm-include" "$work/assets/licenses"
+    for header in "$ECLIPSE_LLVM_DIR"/include/*.h; do
+        [[ -e "$header" ]] || continue
+        base=$(basename "$header")
+        [[ -e "$work/assets/llvm-include/$base" ]] || cp "$header" "$work/assets/llvm-include/$base"
+    done
+    for lic in "$ECLIPSE_LLVM_DIR"/licenses/*.txt; do
+        [[ -e "$lic" ]] || continue
+        cp "$lic" "$work/assets/licenses/"
+    done
+fi
+# Only license notices and freestanding LLVM headers are bundled; game files remain user supplied.
 "$BUILD_TOOLS_BIN/aapt2" compile --dir "$app/src/main/res" -o "$work/resources.zip"
-"$BUILD_TOOLS_BIN/aapt2" link -o "$work/unsigned.apk" --manifest "$manifest" -I "$ANDROID_JAR" -A "$app/src/main/assets" \
+"$BUILD_TOOLS_BIN/aapt2" link -o "$work/unsigned.apk" --manifest "$manifest" -I "$ANDROID_JAR" -A "$work/assets" \
     ${ECLIPSE_VERSION_CODE:+--version-code "$ECLIPSE_VERSION_CODE"} \
     ${ECLIPSE_VERSION_NAME:+--version-name "$ECLIPSE_VERSION_NAME"} \
     "$work/resources.zip"
@@ -53,8 +67,11 @@ grep -q "package: name='io.github.stevemck01.pokemoneclipse'" "$work/badging"
 grep -q "launchable-activity: name='io.github.zakuro.android.Launcher'" "$work/badging"
 unzip -Z1 "$out" > "$work/entries"
 grep -qx 'lib/arm64-v8a/libzakuro_android.so' "$work/entries"
-if grep '^assets/' "$work/entries" | grep -Ev '^assets/licenses/(ADRENOTOOLS|LINKERNSBYPASS|LSFG|ZAKURO)\.txt$'; then
+if grep '^assets/' "$work/entries" | grep -Ev '^assets/(licenses/[A-Za-z0-9_.-]+\.txt|llvm-include/[A-Za-z0-9_.-]+\.h)$'; then
     echo 'Unexpected bundled assets' >&2; exit 1
+fi
+if [[ -n "${ECLIPSE_LLVM_DIR:-}" && -f "$ECLIPSE_LLVM_DIR/libeclipse_llvm.so" ]]; then
+    grep -qx 'lib/arm64-v8a/libeclipse_llvm.so' "$work/entries"
 fi
 for library in libadrenotools.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
     grep -qx "lib/arm64-v8a/$library" "$work/entries"

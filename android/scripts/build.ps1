@@ -22,6 +22,7 @@ if (!$Image) {
 $apk = "zakuro-android-test-$run.apk"
 $keyMount = if ($Keystore) { "type=bind,source=$([IO.Path]::GetFullPath($Keystore)),target=/keys/test.p12,readonly" } else { 'type=volume,source=zakuro-android-test-key,target=/keys' }
 $lineageEnv = if ($env:ZAKURO_LINEAGE) { "ZAKURO_LINEAGE=$($env:ZAKURO_LINEAGE)" } else { 'ZAKURO_LINEAGE=' }
+$llvmEnv = if (Test-Path (Join-Path $repo '.cache/android-llvm/libeclipse_llvm.so')) { 'ECLIPSE_LLVM_DIR=/src/.cache/android-llvm' } else { 'ECLIPSE_LLVM_DIR=' }
 Invoke-Docker @('run','--rm','--platform','linux/amd64',
     '--mount',"type=bind,source=$repo,target=/src,readonly",
     '--mount',"type=bind,source=$out,target=/out",
@@ -29,6 +30,7 @@ Invoke-Docker @('run','--rm','--platform','linux/amd64',
     '--mount',$keyMount,
     '-e','ZAKURO_KEYSTORE_PASSWORD','-e','ZAKURO_KEY_PASSWORD','-e','ZAKURO_KEY_ALIAS',
     '-e','ECLIPSE_VERSION_CODE','-e','ECLIPSE_VERSION_NAME',
+    '-e',$llvmEnv,
     '-e',$lineageEnv,
     '-e','HOME=/work','-e','CARGO_HOME=/work/cargo','-e','CARGO_TARGET_DIR=/work/target',
     $Image,'bash','/src/android/scripts/inside.sh',$apk)

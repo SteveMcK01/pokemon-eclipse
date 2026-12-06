@@ -18,7 +18,7 @@ final class Diagnostics {
     static String redact(String text) { return URI.matcher(text).replaceAll("<uri removed>"); }
 
     static String build(Context context) throws Exception {
-        StringBuilder out = new StringBuilder("Zakuroishi diagnostics\n");
+        StringBuilder out = new StringBuilder("Pokémon Eclipse diagnostics\n");
         android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
         out.append("App version: ").append(info.versionName).append(" (").append(info.getLongVersionCode()).append(")\n");
         out.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
@@ -26,7 +26,15 @@ final class Diagnostics {
         out.append("Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         out.append("Free storage: ").append(StorageDialog.size(new StatFs(context.getFilesDir().getAbsolutePath()).getAvailableBytes())).append('\n');
         out.append("Imported title IDs: ").append(String.join(", ", GameImport.importedIds(context.getFilesDir()))).append('\n');
-        out.append("\nThe log below is this app's own (both the library and game processes). Document picker addresses are removed.\n"
+        String crashTail = CrashHandler.readRecent(context, "eclipse_crash.log", 64 * 1024);
+        if (!crashTail.isEmpty()) {
+            out.append("\n--- Crash log (eclipse_crash.log) ---\n").append(redact(crashTail)).append('\n');
+        }
+        String buildTail = CrashHandler.readRecent(context, "eclipse_build.log", 64 * 1024);
+        if (!buildTail.isEmpty()) {
+            out.append("\n--- On-device ROM build log (eclipse_build.log) ---\n").append(redact(buildTail)).append('\n');
+        }
+        out.append("\nThe log below is this app's own (both the library, build, and game processes). Document picker addresses are removed.\n"
                 + "App file paths, game IDs and file names remain: read it before you share it.\n\n");
         return out.append(redact(log())).toString();
     }

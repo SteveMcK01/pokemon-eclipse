@@ -20,7 +20,7 @@ import java.util.*;
 
 /** Native widgets retain touch, D-pad, font scaling and accessibility behavior. */
 public final class Launcher extends Activity {
-    private static final int IMPORT = 1, REPLACE_CODE = 2, REPLACE_TEXTURES = 3, IMPORT_DRIVER = 4, EXPORT_SAVE = 5, RESTORE_SAVE = 6, EXPORT_FRONTEND = 7, READ_IISU = 8, WRITE_IISU = 9, REPLACE_MODS = 10, IMPORT_LOSSLESS = 11, EXPORT_DIAGNOSTICS = 12, EXPORT_SETTINGS = 13, IMPORT_SETTINGS = 14, IMPORT_CHEATS = 15, IMPORT_ADDON = 16, IMPORT_CAMERA = 17;
+    private static final int IMPORT = 1, REPLACE_CODE = 2, REPLACE_TEXTURES = 3, IMPORT_DRIVER = 4, EXPORT_SAVE = 5, RESTORE_SAVE = 6, EXPORT_FRONTEND = 7, READ_IISU = 8, WRITE_IISU = 9, REPLACE_MODS = 10, IMPORT_LOSSLESS = 11, EXPORT_DIAGNOSTICS = 12, EXPORT_SETTINGS = 13, IMPORT_SETTINGS = 14, IMPORT_CHEATS = 15, IMPORT_ADDON = 16, IMPORT_CAMERA = 17, BUILD_ROM = 18;
     private String pendingSaveId;
     private Uri pendingIisu;
     private String pendingCodeId, pendingTextureId, pendingModId, pendingDriverId, pendingCheatId, pendingAddonId, pendingCameraId;
@@ -44,15 +44,25 @@ public final class Launcher extends Activity {
     // ponytail: icons are 48x48 and never evicted; decoded on the UI thread at scan (one 14 KB read per new game). Move off-thread if a library reaches hundreds of games.
     private static final Map<String, android.graphics.Bitmap> icons = new HashMap<>();
     private ProgressBar progress;
-    private Button add;
+    private Button add, cancelBuild;
     private EditText search;
     private ImportTask task;
+    private boolean buildBusy;
+    private int buildDone, buildTotal;
+    private String buildMessage = "";
+    private ResultReceiver buildReceiver;
     Palette p;
 
     @Override public void onCreate(Bundle state) {
+        CrashHandler.install(this, "launcher");
         boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         setTheme(dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
+        buildReceiver = new ResultReceiver(new Handler(Looper.getMainLooper())) {
+            @Override protected void onReceiveResult(int code, Bundle data) {
+                handleBuildEvent(code, data);
+            }
+        };
         if (state != null) {
             String iisu=state.getString("pendingIisu"); if(iisu!=null) pendingIisu=Uri.parse(iisu);
             pendingCodeId = state.getString("pendingCodeId"); pendingTextureId = state.getString("pendingTextureId"); pendingModId = state.getString("pendingModId"); pendingCheatId = state.getString("pendingCheatId"); pendingAddonId = state.getString("pendingAddonId"); pendingCameraId = state.getString("pendingCameraId");
@@ -76,7 +86,7 @@ public final class Launcher extends Activity {
         logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams logoSize = new LinearLayout.LayoutParams(dp(wide ? 40 : 64),dp(wide ? 40 : 64)); logoSize.setMargins(0,0,dp(12),0);
         identity.addView(logo,logoSize);
-        LinearLayout wordmark = column(); if (wide) { TextView mark = text("Zakuroishi", 22, p.accent); mark.setSingleLine(true); wordmark.addView(mark); } else { wordmark.addView(text("Zakuroishi", 16, p.accent)); wordmark.addView(text("Your library", 30, p.ink)); } identity.addView(wordmark);
+        LinearLayout wordmark = column(); if (wide) { TextView mark = text("Pokémon Eclipse", 22, p.accent); mark.setSingleLine(true); wordmark.addView(mark); } else { wordmark.addView(text("Pokémon Eclipse", 16, p.accent)); wordmark.addView(text("Your library", 30, p.ink)); } identity.addView(wordmark);
         search = new EditText(this); search.setId(0x1001); search.setSingleLine(true); search.setTextColor(p.ink); search.setHintTextColor(p.muted); search.setHint("Find a game");
         search.setTextSize(16); search.setMinHeight(dp(48)); search.setContentDescription("Find a game in your library");
         search.setBackground(p.row()); search.setPadding(dp(14), dp(8), dp(14), dp(8));
@@ -96,6 +106,7 @@ public final class Launcher extends Activity {
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); progress.setIndeterminate(true);
         progress.setIndeterminateTintList(ColorStateList.valueOf(p.accent)); progress.setVisibility(View.GONE); page.addView(progress, new LinearLayout.LayoutParams(-1, dp(4)));
         status = text("", 14, p.muted); status.setFontFeatureSettings("tnum"); status.setPadding(0, dp(8), 0, dp(8)); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); page.addView(status);
+        cancelBuild = button("Cancel build", false, "cancel.build"); cancelBuild.setVisibility(View.GONE); cancelBuild.setOnClickListener(v -> cancelOnDeviceBuild()); page.addView(cancelBuild, new LinearLayout.LayoutParams(-2, -2));
         count = text("", 14, p.muted); count.setPadding(0, 0, dp(20), 0);
         legend = p.legend("A Play · Y Settings · X Saves · L1/R1 Page · Start Menu"); legend.addView(count, 0); legend.setPadding(0, dp(6), 0, dp(6)); page.addView(legend);
         details = text("", 16, p.ink); details.setLines(getResources().getConfiguration().fontScale > 1.3f ? 2 : 1); details.setEllipsize(TextUtils.TruncateAt.END); details.setPadding(0, 0, 0, dp(10)); page.addView(details);
@@ -286,6 +297,9 @@ public final class Launcher extends Activity {
             if (result == RESULT_OK && id != null && intent != null && intent.getData() != null)
                 task.importCamera(getApplicationContext(), id, intent.getData());
         }
+        if (request == BUILD_ROM && result == RESULT_OK && intent != null && intent.getData() != null) {
+            startOnDeviceRomBuild(intent.getData());
+        }
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         if(pendingIisu!=null) state.putString("pendingIisu",pendingIisu.toString());
@@ -323,9 +337,9 @@ public final class Launcher extends Activity {
             Button close = dialog.getButton(DialogInterface.BUTTON_NEGATIVE); if (close != null) close.requestFocusFromTouch();
         });
     }
-    boolean busy() { return task != null && task.busy; }
+    boolean busy() { return (task != null && task.busy) || buildBusy; }
     /** True while an import or update check runs; tells the user why the press did nothing. */
-    private boolean busyNotice() { if (!busy()) return false; Toast.makeText(this, "An import is running. Wait for it to finish.", Toast.LENGTH_LONG).show(); return true; }
+    private boolean busyNotice() { if (!busy()) return false; Toast.makeText(this, buildBusy ? "An on-device ROM build is running. Wait or cancel it." : "An import is running. Wait for it to finish.", Toast.LENGTH_LONG).show(); return true; }
     /** The header's Menu (also Start). */
     private void tools() {
         String[][] items = {
@@ -400,7 +414,7 @@ public final class Launcher extends Activity {
         try { startActivityForResult(intent, request); }
         catch (ActivityNotFoundException e) { Toast.makeText(this, "No document picker is available on this device.", Toast.LENGTH_LONG).show(); }
     }
-    private void exportDiagnostics() { pickDocument(true, "text/plain", "Zakuroishi-diagnostics", EXPORT_DIAGNOSTICS); }
+    private void exportDiagnostics() { pickDocument(true, "text/plain", "PokemonEclipse-diagnostics", EXPORT_DIAGNOSTICS); }
     private void exportSettings() { pickDocument(true, "application/json", "Zakuroishi-settings", EXPORT_SETTINGS); }
     private void importSettings() { pickDocument(false, "*/*", null, IMPORT_SETTINGS); }
     void saves(String id) {
@@ -502,7 +516,102 @@ public final class Launcher extends Activity {
         if (importing) dialog.setPositiveButton("Choose folder", (d, which) -> {
             pendingIncludeTextures = include.isChecked();
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE); intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION); startActivityForResult(intent, IMPORT);
-        }).setNegativeButton("Cancel", null); else dialog.setPositiveButton("Got it", null); controllerDialog(dialog.create()).show();
+        }).setNeutralButton("Build ROM on device…", (d, which) -> beginBuildRom())
+          .setNegativeButton("Cancel", null); else dialog.setPositiveButton("Got it", null); controllerDialog(dialog.create()).show();
+    }
+    private int judgeDefaultJobs = 2;
+    private boolean checkDeviceCanBuild(Runnable proceed) {
+        String[] lines = Builder.nativeJudge().split("\n");
+        String tier = lines.length > 0 ? lines[0].trim() : "fine";
+        try { if (lines.length > 1) judgeDefaultJobs = Math.max(1, Integer.parseInt(lines[1].trim())); } catch (NumberFormatException ignored) { judgeDefaultJobs = 2; }
+        String why = lines.length > 2 ? lines[2].trim() : "";
+        if ("blocked".equals(tier)) {
+            controllerDialog(new AlertDialog.Builder(this, p.dialogTheme())
+                    .setTitle("Low memory warning")
+                    .setMessage(why + "\n\nContinuing may take longer or fail if Android runs out of memory.")
+                    .setPositiveButton("Build anyway", (d, w) -> proceed.run())
+                    .setNegativeButton("Cancel", null).create(), true).show();
+            return false;
+        }
+        return true;
+    }
+    private void beginBuildRom() {
+        if (busyNotice()) return;
+        Runnable openPicker = () -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try { startActivityForResult(intent, BUILD_ROM); }
+            catch (ActivityNotFoundException e) { Toast.makeText(this, "No document picker is available on this device.", Toast.LENGTH_LONG).show(); }
+        };
+        if (checkDeviceCanBuild(openPicker)) openPicker.run();
+    }
+    void rebuildOnDevice(String id) {
+        if (busyNotice()) return;
+        Runnable launch = () -> startOnDeviceRebuild(id, judgeDefaultJobs);
+        if (checkDeviceCanBuild(launch)) launch.run();
+    }
+    private void startOnDeviceRomBuild(Uri uri) {
+        String pickedName = "game.3ds";
+        try (android.database.Cursor cursor = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null) pickedName = cursor.getString(0);
+        } catch (Exception ignored) {}
+        buildBusy = true; buildDone = 0; buildTotal = 0; buildMessage = "Starting on-device ROM build…"; update();
+        Intent intent = new Intent(this, Builder.class);
+        intent.setAction(Builder.ACTION_BUILD_ROM);
+        intent.setData(uri);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.putExtra("name", pickedName);
+        intent.putExtra("jobs", judgeDefaultJobs);
+        intent.putExtra("receiver", buildReceiver);
+        startForegroundService(intent);
+    }
+    private void startOnDeviceRebuild(String id, int jobs) {
+        buildBusy = true; buildDone = 0; buildTotal = 0; buildMessage = "Starting on-device rebuild…"; update();
+        Intent intent = new Intent(this, Builder.class);
+        intent.setAction(Builder.ACTION_REBUILD_GAME);
+        intent.putExtra("titleId", id);
+        intent.putExtra("jobs", jobs);
+        intent.putExtra("receiver", buildReceiver);
+        startForegroundService(intent);
+    }
+    private void cancelOnDeviceBuild() {
+        if (!buildBusy) return;
+        Intent intent = new Intent(this, Builder.class);
+        intent.setAction(Builder.ACTION_CANCEL);
+        startService(intent);
+        buildMessage = "Cancelling build…"; update();
+    }
+    private void handleBuildEvent(int code, Bundle data) {
+        if (data == null) return;
+        if (code == Builder.PROGRESS) {
+            buildBusy = true;
+            buildDone = data.getInt("done", 0);
+            buildTotal = data.getInt("of", 0);
+            String note = data.getString("note");
+            if (note != null && !note.isEmpty()) buildMessage = note;
+            update();
+        } else if (code == Builder.DONE) {
+            buildBusy = false; buildDone = 0; buildTotal = 0; buildMessage = "";
+            String error = data.getString("error");
+            String id = data.getString("titleId");
+            boolean rebuilt = data.getBoolean("rebuilt", false);
+            showLibrary(); update();
+            if (!isFinishing()) {
+                if (error != null) {
+                    controllerDialog(new AlertDialog.Builder(this, p.dialogTheme())
+                            .setTitle("On-device build failed")
+                            .setMessage(error + "\n\nUse Menu → Export diagnostics… to share the full build log.")
+                            .setPositiveButton("OK", null).create()).show();
+                } else if (id != null) {
+                    String report = null;
+                    try { report = GameImport.codeReport(new File(GameImport.active(this, id), "code/title.so")); } catch (Exception ignored) {}
+                    controllerDialog(new AlertDialog.Builder(this, p.dialogTheme())
+                            .setTitle(rebuilt ? "Native game code rebuilt" : "Game built & added")
+                            .setMessage(report != null ? report : "Ready to play. Saves stay in place.")
+                            .setPositiveButton("OK", null).create()).show();
+                }
+            }
+        }
     }
     private void showLibrary() { scan(); render(); }
     private void scan() {
@@ -704,10 +813,23 @@ public final class Launcher extends Activity {
     }
     private void update() {
         if (task == null || status == null) return;
-        boolean arm64 = Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a"); add.setEnabled(!task.busy && arm64); progress.setVisibility(task.busy ? View.VISIBLE : View.GONE);
-        status.setAccessibilityLiveRegion(task.busy ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        progress.setContentDescription(task.message);
-        status.setText(!arm64 ? "Playing games requires an ARM64 Android device." : task.busy && task.message.length() > 0 ? task.message + " Keep the app open until it finishes." : task.message); status.setVisibility(status.getText().length() == 0 ? View.GONE : View.VISIBLE);
+        boolean arm64 = Arrays.asList(Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a");
+        boolean isBusy = busy();
+        add.setEnabled(!isBusy && arm64);
+        progress.setVisibility(isBusy ? View.VISIBLE : View.GONE);
+        if (cancelBuild != null) cancelBuild.setVisibility(buildBusy ? View.VISIBLE : View.GONE);
+        if (buildBusy && buildTotal > 0) {
+            progress.setIndeterminate(false);
+            progress.setMax(buildTotal);
+            progress.setProgress(buildDone);
+        } else {
+            progress.setIndeterminate(true);
+        }
+        String activeMsg = buildBusy ? buildMessage : task.message;
+        status.setAccessibilityLiveRegion(isBusy ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        progress.setContentDescription(activeMsg);
+        status.setText(!arm64 ? "Playing games requires an ARM64 Android device." : isBusy && activeMsg.length() > 0 ? activeMsg + " Keep the app open until it finishes." : activeMsg);
+        status.setVisibility(status.getText().length() == 0 ? View.GONE : View.VISIBLE);
         if (task.error != null && !isFinishing()) { String error = task.error; task.error = null;
             String title = task.errorTitle == null ? "Couldn't complete the operation" : task.errorTitle; task.errorTitle = null;
             controllerDialog(new AlertDialog.Builder(this, p.dialogTheme()).setTitle(title).setMessage(error).setPositiveButton("OK", null).create()).show(); }

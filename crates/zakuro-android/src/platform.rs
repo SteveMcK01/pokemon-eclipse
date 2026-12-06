@@ -42,7 +42,10 @@ impl log::Log for AndroidLog {
 pub fn init_log() {
     let _ = log::set_logger(&LOG);
     log::set_max_level(log::LevelFilter::Info);
-    std::panic::set_hook(Box::new(|info| log::error!("{info}")));
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("{info}");
+        crate::crash::record_panic(&format!("{info}"));
+    }));
 }
 
 fn with_activity<T>(
